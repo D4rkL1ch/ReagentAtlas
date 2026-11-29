@@ -38,7 +38,7 @@ TABLES = [
     "Item", "ItemEffect", "ItemXItemEffect", "Faction", "AreaTable",
 ]
 OUT_DIR = Path(__file__).resolve().parent / "db2"
-QUESTIEDB_COMMIT = "4dbb82440a27856f8dccf57094a5d792cdc7cc9b"
+QUESTIEDB_COMMIT = "46d104c6a783afb088b25ff2fd335e04af51a266"
 QUESTIEDB_FILES = ["foreverItemDB.lua", "foreverNpcDB.lua", "foreverQuestDB.lua"]
 # Saved by file name into tools/db2/questie/corrections/.
 QUESTIEDB_CORRECTIONS = [
