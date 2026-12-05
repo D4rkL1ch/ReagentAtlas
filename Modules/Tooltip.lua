@@ -6,6 +6,9 @@ local MAX_COLLAPSED_PROFS = 2   -- professions named on the "Used in" line
 local MAX_EXPANDED_RECIPES = 30 -- recipe lines in the Shift view before "and N more"
 local MAX_NAMES = 3             -- character names listed before "+N"
 local MAX_COLLAPSED_BUNDLES = 3 -- Waylaid Crate fill options before "Hold Shift"
+local MAX_COLLAPSED_USES = 3    -- activities named on the "Also for" line
+local MAX_EXPANDED_USES = 10    -- other-use lines in the Shift view before "and N more"
+local MAX_QUEST_NAMES = 2       -- quest names per activity line before "+N"
 local POISONS = 40              -- a class skill: rogues have it without a profession entry
 
 -- The default font has no check mark glyph; use the ready-check texture.
@@ -155,6 +158,65 @@ local function AddOwnedLine(tooltip, info)
 	tooltip:AddLine(Color((alone and "Owned: %d %s" or "Owned: %d (%s)"):format(total, where), COLOR_TEXT))
 end
 
+-- Other uses ------------------------------------------------------------------
+
+-- "Also for: Dire Maul, Darkmoon Faire +1". Alone, without any other Reagent
+-- Atlas section, it is the header: "Reagent Atlas: Used for Darkmoon Faire".
+local function AddUsesSummary(tooltip, itemID, alone)
+	local text = ns.Uses:GetSummaryText(itemID, MAX_COLLAPSED_USES)
+	if not text then return end
+	if alone then
+		tooltip:AddLine(Color("Reagent Atlas: Used for " .. text, COLOR_HEADER))
+	else
+		tooltip:AddLine(Color("Also for: " .. text, COLOR_TEXT))
+	end
+end
+
+-- "Libram of Rapidity" or "Evil Bat Eyes, More Bat Eyes +1".
+local function QuestNames(quests)
+	if #quests <= MAX_QUEST_NAMES then return table.concat(quests, ", ") end
+	local shown = {}
+	for i = 1, MAX_QUEST_NAMES do shown[i] = quests[i] end
+	return table.concat(shown, ", ") .. (" +%d"):format(#quests - MAX_QUEST_NAMES)
+end
+
+-- "repeatable · Shen'dralar", then class-restricted activities' classes in
+-- class colors.
+local function GroupTags(group)
+	local text = table.concat(ns.Uses:GetTags(group), " · ")
+	local tagged = text ~= "" and Color(text, COLOR_HINT) or ""
+	if group.classes then
+		local names = {}
+		for i, token in ipairs(group.classes) do names[i] = ColoredClassName(token) end
+		tagged = tagged .. (tagged ~= "" and Color(" · ", COLOR_HINT) or "") .. table.concat(names, Color(", ", COLOR_HINT))
+	end
+	return tagged
+end
+
+-- Shift view: one line per activity with its quests, then the items that
+-- take it.
+local function AddUsesDetail(tooltip, itemID, alone)
+	local uses = ns.Uses:Get(itemID)
+	if not uses then return end
+	tooltip:AddLine(Color(alone and "Reagent Atlas: Also used for" or "Also used for", COLOR_HEADER))
+	local shown = 0
+	for _, group in ipairs(uses.groups) do
+		if shown >= MAX_EXPANDED_USES then break end
+		tooltip:AddDoubleLine(Color(("· %s: %s"):format(group.label, QuestNames(group.quests)), COLOR_TEXT), GroupTags(group))
+		shown = shown + 1
+	end
+	for _, combine in ipairs(uses.combines) do
+		if shown >= MAX_EXPANDED_USES then break end
+		local count = combine.count > 1 and Color(("needs %d"):format(combine.count), COLOR_HINT) or ""
+		tooltip:AddDoubleLine(Color("· " .. ns.Uses:FormatCombine(combine), COLOR_TEXT), count)
+		shown = shown + 1
+	end
+	local total = #uses.groups + #uses.combines
+	if total > shown then
+		tooltip:AddLine(Color(("...and %d more"):format(total - shown), COLOR_HINT))
+	end
+end
+
 local function AddCollapsed(tooltip, info)
 	AddTierLine(tooltip, info)
 	if info.recipeCount > 0 then
@@ -171,11 +233,14 @@ local function AddCollapsed(tooltip, info)
 		tooltip:AddLine(Color(("Highest: %s %d"):format(Tooltip:GetProfessionName(info.topProf), info.topSkill), COLOR_TEXT))
 		AddCraftLine(tooltip, info)
 	end
+	AddUsesSummary(tooltip, info.itemID, false)
 	AddSpellLine(tooltip, info)
 	AddVendorLine(tooltip, info)
 	AddOwnedLine(tooltip, info)
 	if info.recipeCount > 0 then
 		tooltip:AddLine(Color("Hold Shift for all recipes", COLOR_HINT))
+	elseif ns.Uses:Get(info.itemID) then
+		tooltip:AddLine(Color("Hold Shift for details", COLOR_HINT))
 	end
 end
 
@@ -251,6 +316,7 @@ local function AddExpanded(tooltip, info)
 		tooltip:AddLine(Color(ns.Sources.UNCONFIRMED_NOTE, COLOR_HINT))
 	end
 
+	AddUsesDetail(tooltip, info.itemID, false)
 	AddSpellLine(tooltip, info)
 	AddVendorLine(tooltip, info)
 	AddOwnedBreakdown(tooltip, info)
@@ -425,7 +491,9 @@ end
 
 -- Builds the Reagent Atlas section for an item. Separate from the hook so it
 -- can be tested and reused (e.g. by the browser detail pane). An item can be
--- both crafted and a reagent, so the sections stack.
+-- both crafted and a reagent, so the sections stack. Other uses (quests,
+-- items that take it) go with the reagent section, or stand on their own for
+-- items no recipe or spell uses.
 function Tooltip:AddItemLines(tooltip, itemID, expanded)
 	local crate = ns.Pricing:GetCrateOptions(itemID)
 	if crate then
@@ -436,17 +504,31 @@ function Tooltip:AddItemLines(tooltip, itemID, expanded)
 	local info = ns.Valuation:GetInfo(itemID)
 	local crafted, taught = self:GetRecipesFor(itemID)
 	local hasRecipes = #crafted > 0 or #taught > 0
-	if not info and not hasRecipes then return false end
+	local hasUses = ns.Uses:Get(itemID) ~= nil
+	if not info and not hasRecipes and not hasUses then return false end
 	tooltip:AddLine(" ")
 	AddRecipeSections(tooltip, crafted, taught, expanded)
 	if info and expanded then
 		AddExpanded(tooltip, info)
 	elseif info then
 		AddCollapsed(tooltip, info)
+	elseif hasUses then
+		local owner = { itemID = itemID }
+		if expanded then
+			AddUsesDetail(tooltip, itemID, not hasRecipes)
+			AddOwnedBreakdown(tooltip, owner)
+		else
+			AddUsesSummary(tooltip, itemID, not hasRecipes)
+			AddOwnedLine(tooltip, owner)
+		end
 	end
 	-- A reagent with recipes already has its own hint, and Shift shows both.
-	if hasRecipes and not expanded and not (info and info.recipeCount > 0) then
-		tooltip:AddLine(Color("Hold Shift for reagents", COLOR_HINT))
+	if not expanded and not (info and info.recipeCount > 0) then
+		if hasRecipes then
+			tooltip:AddLine(Color("Hold Shift for reagents", COLOR_HINT))
+		elseif hasUses and not info then
+			tooltip:AddLine(Color("Hold Shift for details", COLOR_HINT))
+		end
 	end
 	return true
 end

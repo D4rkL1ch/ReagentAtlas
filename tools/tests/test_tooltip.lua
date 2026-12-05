@@ -293,3 +293,56 @@ test("every recipe item and crafted item in the generated data renders", functio
 	assert(count > 0, "recipes")
 	eq(#stubs.errors, 0, "no errors")
 end)
+
+-- Other uses ------------------------------------------------------------------
+
+local function addUses(ns)
+	ns.UseQuests[7903] = { "Evil Bat Eyes", "Darkmoon Faire", r = true }
+	ns.UseQuests[7943] = { "More Bat Eyes", "Darkmoon Faire", r = true }
+	ns.UseQuests[7483] = { "Libram of Rapidity", "Dire Maul", r = true, fac = "Shen'dralar" }
+	ns.UseQuests[5166] = { "Breastplate of the Chromatic Flight", "Western Plaguelands", side = "A" }
+	ns.UseQuests[5167] = { "Legplates of the Chromatic Defier", "Western Plaguelands", side = "A" }
+	ns.UseQuests[8000] = { "Third Quest", "Western Plaguelands", side = "A", cls = { "WARLOCK" } }
+	ns.ItemUses[11404] = { q = { 7903, 7943 } }
+	ns.ItemUses[12359] = { q = { 5166, 5167, 8000, 7483 }, c = { { 777001, 3, 2 } } }
+	stubs.itemNames[777001] = "Waylaid Supplies: Thorium Bars"
+end
+
+test("item with only quest uses gets its own section", function()
+	local ns = boot({ version = 1, chars = { ["Brewdin-StubRealm"] = { class = "WARRIOR", profs = {}, bags = { [11404] = 12 }, bank = {} } } })
+	addUses(ns)
+	local tt = stubs.newTooltip()
+	tt:SetItem(11404)
+	local text = tt:Text()
+	contains(text, " \nReagent Atlas: Used for Darkmoon Faire\n", "header names the activity")
+	contains(text, "Owned: 12", "owned counts")
+	contains(text, "Hold Shift for details", "hint")
+	stubs.shift = true
+	tt:SetItem(11404)
+	contains(tt:Text(), "Reagent Atlas: Also used for\n· Darkmoon Faire: Evil Bat Eyes, More Bat Eyes | repeatable", "Shift lists quests")
+end)
+
+test("a reagent's other uses: summary collapsed, activities and combines on Shift", function()
+	local ns = boot()
+	addUses(ns)
+	local tt = stubs.newTooltip()
+	tt:SetItem(12359)
+	contains(tt:Text(), "Also for: Dire Maul, Western Plaguelands, Waylaid Supplies: Thorium Bars\n", "repeatable first, then by quest count")
+	stubs.shift = true
+	tt:SetItem(12359)
+	local text = tt:Text()
+	contains(text, "Also used for\n· Dire Maul: Libram of Rapidity | repeatable · Shen'dralar\n", "faction tag")
+	-- Player is Horde in the stubs; not every quest is for warlocks, so no class tag.
+	contains(text, "· Western Plaguelands: Breastplate of the Chromatic Flight, Legplates of the Chromatic Defier +1 | Alliance\n", "other side named, names capped")
+	contains(text, "· Used by Waylaid Supplies: Thorium Bars | needs 3", "combine with count")
+end)
+
+test("items without other uses are unchanged", function()
+	local ns = boot()
+	addUses(ns)
+	local tt = stubs.newTooltip()
+	tt:SetItem(17020)
+	eq(tt:Text(), " \nReagent Atlas: Common\nSpell reagent for Mage\nSold by vendors")
+	tt:SetItem(999999)
+	eq(#tt.lines, 0, "unknown item adds nothing")
+end)

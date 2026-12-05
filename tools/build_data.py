@@ -36,6 +36,10 @@ and AreaTable.csv plus QuestieDB's Forever tables in <src>/questie/ and their
 correction layers in <src>/questie/corrections/ (all fetched by fetch_db2.py).
 Without them Data/Sources.lua is written empty and the addon shows no sources.
 
+Other uses (Data/Uses.lua: quests that take an item, item combines) need
+QuestSort.csv plus the QuestieDB quest and NPC tables. Without them the file is
+written empty.
+
 Recipe learn skills for trainer recipes need <src>/era/ (Classic Era
 SkillLineAbility.csv and SpellEffect.csv plus trainer_spells.csv from
 CMaNGOS, fetched by fetch_db2.py). Without them those recipes keep the skill
@@ -894,6 +898,254 @@ def build_sources(src: Path, recipes: dict[int, dict]) -> tuple[dict[int, dict],
     return sources, npcs, commit
 
 
+# Other uses: quests and item combines -----------------------------------------
+
+# Positions in QuestieDB quest records (see QQUEST_NAME).
+QQUEST_STARTED, QQUEST_FINISHED, QQUEST_RACES, QQUEST_CLASSES, QQUEST_OBJECTIVES = 1, 2, 5, 6, 9
+QQUEST_SOURCE_ITEM, QQUEST_ZONE, QQUEST_SOURCE_ITEMS, QQUEST_SPECIAL, QQUEST_REPUTATION = 10, 16, 20, 23, 25
+QUEST_REPEATABLE = 1        # specialFlags bit
+QOBJECTIVE_ITEMS = 2        # index of the item objectives in a quest's objectives
+BONDING_QUEST = 4           # ItemSparse.Bonding "Quest Item": drops only while on the quest
+RACES_ALLIANCE = 1 | 4 | 8 | 64    # Human, Dwarf, Night Elf, Gnome
+RACES_HORDE = 2 | 16 | 32 | 128    # Orc, Undead, Tauren, Troll
+DEAD_NAME = re.compile(r"\b(test|dnd|dnt|deprecated|unused|old|debug)\b|^\s*[<\[(]|\[ph\]", re.IGNORECASE)
+CRAFTSMANS_WRIT = re.compile(r"^Craftsman's Writ\b")
+# Item IDs between Classic's (below 25000) and Forever's own (240000 and up):
+# later-expansion and Season of Discovery leftovers in the client data. An
+# item combine with one of these is kept only if QuestieDB's Forever item
+# table has the item.
+LEFTOVER_ITEMS = range(25000, 240000)
+# Quest sorts that say nothing about where the quest is: use its zone instead.
+VAGUE_SORTS = {1, 284}      # Epic, Special
+CLASS_SORTS = {61, 81, 82, 141, 161, 162, 261, 262, 263}
+PROFESSION_SORTS = {24, 101, 121, 181, 182, 201, 264, 304, 324}
+SORT_REPUTATION = 367
+GENERIC_FACTIONS = {"Alliance", "Horde"}
+
+
+def faction_key(name: str) -> str:
+    """QuestieDB's factionIDs enum name for a faction: Shen'dralar -> SHEN_DRALAR."""
+    return re.sub(r"[^A-Z0-9]+", "_", name.upper()).strip("_")
+
+
+def quest_reputation(record: list, factions: dict[int, str], by_key: dict[str, str]) -> str:
+    """The faction a quest gives the most reputation with, or ""."""
+    best, best_value = "", 0
+    for reward in field(record, QQUEST_REPUTATION) or ():
+        if not isinstance(reward, list) or len(reward) < 2 or not isinstance(reward[1], (int, float)):
+            continue
+        faction = reward[0]
+        if isinstance(faction, int):
+            name = factions.get(faction, "")
+        else:
+            key = str(faction).removeprefix("factionIDs.")
+            name = by_key.get(key) or by_key.get(key.removesuffix("_FOREVER"), "")
+        if name and name not in GENERIC_FACTIONS and reward[1] > best_value:
+            best, best_value = name, reward[1]
+    return best
+
+
+def quest_repeatable(record: list) -> bool:
+    flags = field(record, QQUEST_SPECIAL)
+    if isinstance(flags, int):
+        return bool(flags & QUEST_REPEATABLE)
+    return "REPEATABLE" in str(flags or "")
+
+
+def quest_side(record: list) -> str:
+    """"A" or "H" for one-faction quests, else ""."""
+    races = field(record, QQUEST_RACES)
+    if not isinstance(races, int) or races <= 0:
+        return ""
+    alliance, horde = bool(races & RACES_ALLIANCE), bool(races & RACES_HORDE)
+    return "A" if alliance and not horde else "H" if horde and not alliance else ""
+
+
+def quest_classes(record: list) -> list[str]:
+    mask = field(record, QQUEST_CLASSES)
+    if not isinstance(mask, int) or mask <= 0:
+        return []
+    classes = sorted(cls for bit, cls in CLASS_MASK.items() if mask & bit)
+    return [] if len(classes) == len(CLASS_MASK) else classes
+
+
+def quest_activity(record: list, reputation: str, sorts: dict[int, str], zones: dict[int, str],
+                   npcs: dict[int, list]) -> str:
+    """What the quest is part of: a quest sort (Darkmoon Faire), a zone or
+    dungeon (Dire Maul), Craftsman's Writ, or where its finisher stands."""
+    name = str(field(record, QQUEST_NAME) or "")
+    if CRAFTSMANS_WRIT.match(name):
+        return "Craftsman's Writ"
+    zone = field(record, QQUEST_ZONE)
+    if isinstance(zone, int) and zone < 0 and -zone not in VAGUE_SORTS:
+        sort = sorts.get(-zone, "")
+        if -zone == SORT_REPUTATION and reputation:
+            return reputation
+        if -zone in CLASS_SORTS or -zone in PROFESSION_SORTS:
+            return f"{sort} quests"
+        if sort and not sort.startswith("REUSE"):
+            return sort
+    if isinstance(zone, int) and zone > 0 and zones.get(zone):
+        return zones[zone]
+    finished = field(record, QQUEST_FINISHED)
+    enders = finished[0] if isinstance(finished, list) and finished and isinstance(finished[0], list) else []
+    for npc in enders:
+        where = npc_zone(npcs[npc], zones) if npc in npcs else ""
+        if where:
+            return where
+    return "Quests"
+
+
+def quest_items(record: list) -> set[int]:
+    """Items a quest takes: item objectives and required items."""
+    items = set()
+    objectives = field(record, QQUEST_OBJECTIVES)
+    if isinstance(objectives, list) and len(objectives) > QOBJECTIVE_ITEMS:
+        for objective in objectives[QOBJECTIVE_ITEMS] or ():
+            if isinstance(objective, list) and objective and isinstance(objective[0], int):
+                items.add(objective[0])
+    for item in field(record, QQUEST_SOURCE_ITEMS) or ():
+        if isinstance(item, int):
+            items.add(item)
+    return items
+
+
+def quest_uses(src: Path, item_info: dict[int, dict]) -> tuple[dict[int, dict], dict[int, list[int]]] | None:
+    """Quests that take items a player would loot or make, and which take what.
+
+    Left out: quest-only drops (bonding "Quest Item", which only drop on the
+    quest and the game labels) unless a repeatable quest takes them, items
+    that start or are handed out by the very quest, and dead quests. Returns
+    None when the QuestieDB files or QuestSort.csv are missing.
+    """
+    questie = src / "questie"
+    needed = [src / "QuestSort.csv", src / "Faction.csv", src / "AreaTable.csv",
+              questie / "foreverQuestDB.lua", questie / "foreverNpcDB.lua"]
+    if not all(path.exists() for path in needed):
+        return None
+    sorts = {to_int(r["ID"]): col(r, "SortName_lang") for r in read_csv(src / "QuestSort.csv")}
+    factions = {to_int(r["ID"]): col(r, "Name_lang") for r in read_csv(src / "Faction.csv")}
+    by_key: dict[str, str] = {}
+    for faction in factions.values():
+        by_key.setdefault(faction_key(faction), faction)
+    zones = {to_int(r["ID"]): col(r, "AreaName_lang") for r in read_csv(src / "AreaTable.csv")}
+    zones.update(ZONE_OVERRIDES)
+    q_quests = load_questie_db(questie, "foreverQuestDB.lua")
+    q_npcs = {n: r for n, r in load_questie_db(questie, "foreverNpcDB.lua").items() if field(r, QNPC_NAME)}
+
+    quests: dict[int, dict] = {}
+    by_item: dict[int, list[int]] = {}
+    for quest_id, record in sorted(q_quests.items()):
+        name = field(record, QQUEST_NAME)
+        if not isinstance(name, str) or not name or DEAD_NAME.search(name):
+            continue
+        repeatable = quest_repeatable(record)
+        started = field(record, QQUEST_STARTED)
+        starters = set(started[2] or ()) if isinstance(started, list) and len(started) > 2 and isinstance(started[2], list) else set()
+        taken = []
+        for item in sorted(quest_items(record)):
+            info = item_info.get(item)
+            if not info or DEAD_NAME.search(info["name"]):
+                continue
+            if item in starters or item == field(record, QQUEST_SOURCE_ITEM) or info["starts"] == quest_id:
+                continue
+            if info["bonding"] == BONDING_QUEST and not repeatable:
+                continue
+            taken.append(item)
+        if not taken:
+            continue
+        reputation = quest_reputation(record, factions, by_key)
+        entry = {"name": name, "act": quest_activity(record, reputation, sorts, zones, q_npcs)}
+        if repeatable:
+            entry["r"] = True
+        if reputation and reputation != entry["act"]:
+            entry["fac"] = reputation
+        if quest_side(record):
+            entry["side"] = quest_side(record)
+        if quest_classes(record):
+            entry["cls"] = quest_classes(record)
+        quests[quest_id] = entry
+        for item in taken:
+            by_item.setdefault(item, []).append(quest_id)
+    return quests, by_item
+
+
+def combine_uses(src: Path, recipes: dict[int, dict], item_info: dict[int, dict],
+                 names: dict[int, str], forever_items: set[int]) -> dict[int, list[tuple[int, int, int]]]:
+    """Item -> [(target itemID, count, kind)] for item "use" spells that consume it.
+
+    kind 1: the spell makes the target (Ace to Eight of Dunes make the Dunes
+    Deck). kind 2: the target is the item whose use takes it (Waylaid
+    Supplies: Mithril Coifs takes 3 Mithril Coifs). Profession spells, recipe
+    items, debug items, items that only use up themselves and combines with a
+    leftover item (see LEFTOVER_ITEMS) are left out.
+    """
+    if not all((src / f"{t}.csv").exists() for t in ("ItemEffect", "ItemXItemEffect", "Item")):
+        return {}
+    profession_spells = {to_int(col(r, "Spell")) for r in read_csv(src / "SkillLineAbility.csv")} | set(recipes)
+    effect_spell = {to_int(r["ID"]): to_int(col(r, "SpellID")) for r in read_csv(src / "ItemEffect.csv")}
+    users: dict[int, set[int]] = {}
+    for row in read_csv(src / "ItemXItemEffect.csv"):
+        item = to_int(col(row, "ItemID"))
+        info = item_info.get(item)
+        if info and info["class"] != ITEM_CLASS_RECIPE and not DEAD_NAME.search(info["name"]):
+            spell = effect_spell.get(to_int(col(row, "ItemEffectID")), 0)
+            if spell:
+                users.setdefault(spell, set()).add(item)
+    outputs = load_outputs(src)
+
+    result: dict[int, list[tuple[int, int, int]]] = {}
+    for spell, spell_reagents in sorted(load_reagents(src).items()):
+        if spell in profession_spells or spell not in users or DEAD_NAME.search(names.get(spell, "")):
+            continue
+        made = outputs.get(spell, (0, 1))[0]
+        made = made if made in item_info and not DEAD_NAME.search(item_info[made]["name"]) else 0
+        for reagent, count in spell_reagents.items():
+            if reagent not in item_info or DEAD_NAME.search(item_info[reagent]["name"]):
+                continue
+            others = sorted(users[spell] - {reagent})
+            if made and made != reagent:
+                target, kind = made, 1
+            elif len(others) == 1:
+                target, kind = others[0], 2
+            else:
+                continue
+            if any(i in LEFTOVER_ITEMS and i not in forever_items for i in (reagent, target)):
+                continue
+            uses = result.setdefault(reagent, [])
+            if (target, count, kind) not in uses:
+                uses.append((target, count, kind))
+    return result
+
+
+def build_uses(src: Path, recipes: dict[int, dict]) -> tuple[dict[int, dict], dict[int, dict], str] | None:
+    """Quests by ID, per item the quests and item combines that use it, and
+    the QuestieDB commit."""
+    if not (src / "Item.csv").exists():
+        return None
+    item_class = {to_int(r["ID"]): to_int(col(r, "ClassID")) for r in read_csv(src / "Item.csv")}
+    item_info = {
+        to_int(r["ID"]): {
+            "name": col(r, "Display_lang"), "bonding": to_int(col(r, "Bonding")),
+            "starts": to_int(col(r, "StartQuestID")), "class": item_class.get(to_int(r["ID"]), -1),
+        }
+        for r in read_csv(src / "ItemSparse.csv") if col(r, "Display_lang")
+    }
+    found = quest_uses(src, item_info)
+    if found is None:
+        return None
+    quests, by_item = found
+    forever_items = set(load_questie_table(src / "questie" / "foreverItemDB.lua"))
+    combines = combine_uses(src, recipes, item_info, load_spell_names(src), forever_items)
+    uses: dict[int, dict] = {}
+    for item, quest_ids in by_item.items():
+        uses.setdefault(item, {})["q"] = quest_ids
+    for item, targets in combines.items():
+        uses.setdefault(item, {})["c"] = targets
+    commit = src / "questie" / "commit.txt"
+    return quests, uses, commit.read_text(encoding="utf-8").strip() if commit.exists() else "unknown"
+
+
 def lua_str(text: str) -> str:
     return '"' + text.replace("\\", "\\\\").replace('"', '\\"') + '"'
 
@@ -1002,6 +1254,45 @@ def write_sources(result: tuple[dict[int, dict], dict[int, tuple], str] | None, 
     (OUT_DIR / "Sources.lua").write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
 
 
+def write_uses(result: tuple[dict[int, dict], dict[int, dict], str] | None, version: str) -> None:
+    lines = header(version)
+    lines.append("-- Other uses: quests that take an item, and items whose use takes it.")
+    if result:
+        quests, uses, commit = result
+        lines.insert(2, f"-- Quests: QuestieDB {commit} with legacy, trace and authored corrections (github.com/Questie/QuestieDB, GPLv3 terms).")
+    else:
+        quests, uses = {}, {}
+    lines.append("-- Q[questID] = { name, activity, r = repeatable, fac = reputation, side = \"A\"/\"H\", cls = classes }")
+    lines.append("local Q = {}")
+    lines.append("ns.UseQuests = Q")
+    for quest in sorted(quests):
+        e = quests[quest]
+        fields = [lua_str(e["name"]), lua_str(e["act"])]
+        if e.get("r"):
+            fields.append("r = true")
+        if "fac" in e:
+            fields.append(f"fac = {lua_str(e['fac'])}")
+        if "side" in e:
+            fields.append(f"side = {lua_str(e['side'])}")
+        if "cls" in e:
+            fields.append(f"cls = {lua_str_list(e['cls'])}")
+        lines.append(f"Q[{quest}] = {{ {', '.join(fields)} }}")
+    lines.append("")
+    lines.append("-- U[itemID] = { q = { questID, ... }, c = { { target itemID, count, kind }, ... } }")
+    lines.append("-- kind 1: combining makes the target; kind 2: the target item's use takes it.")
+    lines.append("local U = {}")
+    lines.append("ns.ItemUses = U")
+    for item in sorted(uses):
+        e = uses[item]
+        fields = []
+        if "q" in e:
+            fields.append(f"q = {lua_int_list(e['q'])}")
+        if "c" in e:
+            fields.append("c = { " + ", ".join(f"{{ {t}, {n}, {k} }}" for t, n, k in e["c"]) + " }")
+        lines.append(f"U[{item}] = {{ {', '.join(fields)} }}")
+    (OUT_DIR / "Uses.lua").write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
+
+
 def main() -> int:
     parser =argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--sample", action="store_true", help="use the tools/sample fixture")
@@ -1039,6 +1330,8 @@ def main() -> int:
     write_sources(sources, version)
     crates = load_crates(src, ROOT / "tools" / "crate_bundles.csv")
     write_crates(crates, version)
+    uses = build_uses(src, recipes)
+    write_uses(uses, version)
     print(f"build {version}: {len(recipes)} recipes, {len(index)} reagents -> {OUT_DIR}")
     if crates is None:
         print("crates: input files missing, Data/Crates.lua left empty")
@@ -1049,6 +1342,12 @@ def main() -> int:
         print(f"sources: {len(sources[0])} recipes with a recipe item, {named} with a named source")
     else:
         print("sources: input files missing, Data/Sources.lua left empty (run tools/fetch_db2.py)")
+    if uses:
+        quest_items_n = sum(1 for e in uses[1].values() if "q" in e)
+        combine_items = sum(1 for e in uses[1].values() if "c" in e)
+        print(f"uses: {len(uses[1])} items, {quest_items_n} taken by {len(uses[0])} quests, {combine_items} used by other items")
+    else:
+        print("uses: input files missing, Data/Uses.lua left empty (run tools/fetch_db2.py)")
     return 0
 
 

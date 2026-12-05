@@ -35,7 +35,7 @@ from pathlib import Path
 PRODUCT = "wowf"
 TABLES = [
     "SkillLine", "SkillLineAbility", "SpellReagents", "SpellEffect", "ItemSparse", "SpellName", "SpellClassOptions",
-    "Item", "ItemEffect", "ItemXItemEffect", "Faction", "AreaTable",
+    "Item", "ItemEffect", "ItemXItemEffect", "Faction", "AreaTable", "QuestSort",
 ]
 OUT_DIR = Path(__file__).resolve().parent / "db2"
 QUESTIEDB_COMMIT = "46d104c6a783afb088b25ff2fd335e04af51a266"

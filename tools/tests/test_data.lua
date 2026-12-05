@@ -246,3 +246,25 @@ test("real data: hand-kept lists have no repeats and no dead rows", function()
 		eq(has, remove == 0, "spell_reagents.csv row " .. row.itemID .. "," .. row.class .. " is applied")
 	end
 end)
+
+test("other uses are consistent and render", function()
+	local ns = T.boot(nil)
+	eq(type(ns.ItemUses), "table", "ItemUses")
+	for itemID, entry in pairs(ns.ItemUses) do
+		eq(entry.q ~= nil or entry.c ~= nil, true, "item has a use " .. itemID)
+		for _, questID in ipairs(entry.q or {}) do
+			local quest = ns.UseQuests[questID]
+			eq(quest ~= nil, true, ("quest %d of item %d exists"):format(questID, itemID))
+			eq(type(quest[1]) == "string" and type(quest[2]) == "string", true, "quest name and activity " .. questID)
+		end
+		for _, use in ipairs(entry.c or {}) do
+			eq(use[3] == 1 or use[3] == 2, true, "combine kind of " .. itemID)
+		end
+	end
+	if not ns.ItemUses[12938] then return end -- sample data
+	eq(ns.Uses:GetSummaryText(11404), "Darkmoon Faire", "Evil Bat Eye")
+	local tt = stubs.newTooltip()
+	stubs.shift = true
+	tt:SetItem(12938)
+	T.contains(tt:Text(), "· Dire Maul: Libram of Rapidity | repeatable · Shen'dralar", "Blood of Heroes")
+end)

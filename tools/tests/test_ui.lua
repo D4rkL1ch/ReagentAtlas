@@ -731,3 +731,16 @@ test("the Safe to sell box is saved and filters the list", function()
 	eq(saved.ui.filters.sell, true, "saved")
 	eq(#stubs.errors, 0, "no errors")
 end)
+
+test("safe to sell: a repeatable turn-in for one of your classes keeps an item", function()
+	local ns = boot({
+		version = 1,
+		chars = { ["Brewdin-StubRealm"] = { class = "WARRIOR", profs = {}, bags = { [12359] = 3 }, bank = {} } },
+	})
+	ns.UseQuests[1] = { "Warlock Turn-in", "Felwood", r = true, cls = { "WARLOCK" } }
+	ns.UseQuests[2] = { "One-off", "Felwood" }
+	ns.ItemUses[12359] = { q = { 1, 2 } }
+	eq(ids(ns.Browser:BuildRows(filters({ sell = true }))), "12359", "only warlocks repeat it")
+	ns.db.chars["Brewdin-StubRealm"].class = "WARLOCK"
+	eq(ids(ns.Browser:BuildRows(filters({ sell = true }))), "", "a warlock keeps it")
+end)

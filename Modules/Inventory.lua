@@ -20,14 +20,15 @@ function Inventory:GetSlotItem(bag, slot)
 	return info and info.itemID
 end
 
--- Counts of reagents (items in ns.Reagents) in the given containers. Other
--- items are skipped to keep the saved file small.
+-- Counts of reagents (items in ns.Reagents) and items with other uses (quests,
+-- item combines; ns.ItemUses) in the given containers. Other items are skipped
+-- to keep the saved file small.
 local function CountContainers(bagIDs)
 	local counts = {}
 	for _, bag in ipairs(bagIDs) do
 		for slot = 1, C_Container.GetContainerNumSlots(bag) or 0 do
 			local itemID = Inventory:GetSlotItem(bag, slot)
-			if itemID and ns.Reagents[itemID] then
+			if itemID and (ns.Reagents[itemID] or (ns.ItemUses and ns.ItemUses[itemID])) then
 				local info = C_Container.GetContainerItemInfo(bag, slot)
 				counts[itemID] = (counts[itemID] or 0) + (info and info.stackCount or 1)
 			end

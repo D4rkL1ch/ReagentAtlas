@@ -133,6 +133,8 @@ end
 -- but that's a choice and not a clear-out.
 local function SafeToSell(itemID, info, tier, yours)
 	if tier > ns.Valuation.TIER_USEFUL or yours.needed[itemID] then return false end
+	-- A repeatable turn-in one of your classes can do is a use too.
+	if ns.Uses:HasRepeatableUse(itemID, yours.classes) then return false end
 	for profID, count in pairs(info.profCounts) do
 		if count > 0 and yours.profs[profID] then return false end
 	end
@@ -257,6 +259,7 @@ function Browser:GetDetail(itemID)
 		owned = total,
 		where = where,
 		looted = ns.LootMap:GetSummaryText(itemID),
+		uses = ns.Uses:GetSummaryText(itemID),
 		onMap = ns.LootMap:GetBestMap(itemID) ~= nil,
 		recipeCount = info.recipeCount,
 		craftable = CraftableCount(itemID),
@@ -682,10 +685,14 @@ local function CreateDetail(parent)
 	d.Looted:SetPoint("TOPLEFT", d.Where, "BOTTOMLEFT", 0, -4)
 	d.Looted:SetPoint("RIGHT", -PAD, 0)
 	d.Looted:SetJustifyH("LEFT")
+	d.Uses = CreateLabel(parent, "GameFontHighlight")
+	d.Uses:SetPoint("TOPLEFT", d.Looted, "BOTTOMLEFT", 0, -4)
+	d.Uses:SetPoint("RIGHT", -PAD, 0)
+	d.Uses:SetJustifyH("LEFT")
 
 	d.UsedIn = CreateLabel(parent, "GameFontNormal",
 		"Used in  " .. Color("row: crafted item · icon: recipe · Shift-click to link", COLOR_HINT))
-	d.UsedIn:SetPoint("TOPLEFT", d.Looted, "BOTTOMLEFT", 0, -12)
+	d.UsedIn:SetPoint("TOPLEFT", d.Uses, "BOTTOMLEFT", 0, -12)
 
 	d.Legend = CreateLabel(parent, "GameFontHighlightSmall",
 		Color(CHECK .. " this character", COLOR_YOURS) .. "    " .. Color(CHECK .. " an alt", COLOR_ALT)
@@ -708,7 +715,7 @@ local function UpdateDetail()
 	d.ShownItem = selected
 	local detail = selected and Browser:GetDetail(selected)
 	local show = detail ~= nil
-	for _, region in ipairs({ d.Edge, d.Icon, d.Name, d.Tier, d.Price, d.Where, d.Looted, d.UsedIn, d.Legend, d.Recipes, d.Track, d.Map }) do
+	for _, region in ipairs({ d.Edge, d.Icon, d.Name, d.Tier, d.Price, d.Where, d.Looted, d.Uses, d.UsedIn, d.Legend, d.Recipes, d.Track, d.Map }) do
 		region:SetShown(show)
 	end
 	for _, stat in ipairs(d.Stats) do stat:GetParent():SetShown(show) end
@@ -727,6 +734,7 @@ local function UpdateDetail()
 	local where = #detail.where > 0 and table.concat(detail.where, ", ") or "—"
 	d.Where:SetText(Color("Where it is: ", COLOR_HINT) .. Color(where, COLOR_TEXT))
 	d.Looted:SetText(Color("Looted at: ", COLOR_HINT) .. Color(detail.looted or "not recorded yet", COLOR_TEXT))
+	d.Uses:SetText(Color("Also for: ", COLOR_HINT) .. Color(detail.uses or "—", COLOR_TEXT))
 	d.Map:SetEnabled(detail.onMap)
 	d.Map:SetText(MapButtonLabel(detail.itemID))
 	d.UsedIn:SetShown(#detail.recipes > 0)

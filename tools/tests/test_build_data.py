@@ -270,6 +270,54 @@ class Crates(unittest.TestCase):
                     b.load_crates(src, path)
 
 
+class QuestUses(unittest.TestCase):
+    @staticmethod
+    def quest(**fields):
+        record = [None] * 26
+        positions = {"name": b.QQUEST_NAME, "started": b.QQUEST_STARTED, "finished": b.QQUEST_FINISHED,
+                     "races": b.QQUEST_RACES, "classes": b.QQUEST_CLASSES, "objectives": b.QQUEST_OBJECTIVES,
+                     "source_item": b.QQUEST_SOURCE_ITEM, "zone": b.QQUEST_ZONE, "source_items": b.QQUEST_SOURCE_ITEMS,
+                     "special": b.QQUEST_SPECIAL, "rep": b.QQUEST_REPUTATION}
+        for name, value in fields.items():
+            record[positions[name]] = value
+        return record
+
+    def test_items_from_objectives_and_required_items(self):
+        record = self.quest(objectives=[None, None, [[11404, None], [5, "x"]]], source_items=[12938])
+        self.assertEqual(b.quest_items(record), {11404, 5, 12938})
+
+    def test_repeatable_from_number_or_enum(self):
+        self.assertTrue(b.quest_repeatable(self.quest(special=3)))
+        self.assertFalse(b.quest_repeatable(self.quest(special=2)))
+        self.assertTrue(b.quest_repeatable(self.quest(special=b.LuaExpr("specialFlags.REPEATABLE"))))
+        self.assertFalse(b.quest_repeatable(self.quest()))
+
+    def test_side_and_classes(self):
+        self.assertEqual(b.quest_side(self.quest(races=77)), "A")
+        self.assertEqual(b.quest_side(self.quest(races=178)), "H")
+        self.assertEqual(b.quest_side(self.quest(races=255)), "")
+        self.assertEqual(b.quest_classes(self.quest(classes=256 | 128)), ["MAGE", "WARLOCK"])
+        self.assertEqual(b.quest_classes(self.quest(classes=sum(b.CLASS_MASK))), [])
+
+    def test_reputation_by_id_or_enum_name(self):
+        factions = {909: "Darkmoon Faire", 809: "Shen'dralar", 469: "Alliance"}
+        by_key = {b.faction_key(n): n for n in factions.values()}
+        record = self.quest(rep=[[909, 100], [b.LuaExpr("factionIDs.SHEN_DRALAR"), 200], [469, 500]])
+        self.assertEqual(b.quest_reputation(record, factions, by_key), "Shen'dralar")
+
+    def test_activity(self):
+        sorts = {364: "Darkmoon Faire", 367: "Reputation", 162: "Rogue", 284: "Special"}
+        zones = {2557: "Dire Maul", 40: "Westfall"}
+        npcs = {7: ["Gryan", None, None, None, None, None, None, None, 40]}
+        self.assertEqual(b.quest_activity(self.quest(name="Evil Bat Eyes", zone=-364), "", sorts, zones, npcs), "Darkmoon Faire")
+        self.assertEqual(b.quest_activity(self.quest(name="Libram", zone=2557), "", sorts, zones, npcs), "Dire Maul")
+        self.assertEqual(b.quest_activity(self.quest(name="Feathers", zone=-367), "Timbermaw Hold", sorts, zones, npcs), "Timbermaw Hold")
+        self.assertEqual(b.quest_activity(self.quest(name="Poison", zone=-162), "", sorts, zones, npcs), "Rogue quests")
+        self.assertEqual(b.quest_activity(self.quest(name="Craftsman's Writ: Boots"), "", sorts, zones, npcs), "Craftsman's Writ")
+        self.assertEqual(b.quest_activity(self.quest(name="Odd", zone=-284, finished=[[7]]), "", sorts, zones, npcs), "Westfall")
+        self.assertEqual(b.quest_activity(self.quest(name="Lost"), "", sorts, zones, npcs), "Quests")
+
+
 class LuaOutput(unittest.TestCase):
     def test_strings_are_escaped(self):
         self.assertEqual(b.lua_str('a"b\\c'), '"a\\"b\\\\c"')
