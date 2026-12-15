@@ -147,6 +147,127 @@ test("detail shows the reagents with have / need, then who knows it", function()
 	contains(rows[4].text, "Known by", "who")
 end)
 
+-- Reagent tree --------------------------------------------------------------
+
+-- The Arcanite Reaper (880001, 10 Arcanite Bars) gets a chain: Arcanite Bar
+-- from Thorium Bar and Arcane Crystal, Thorium Bar from 3 ore, 4 bars per
+-- smelt. Nexus Crystal only comes from a conversion.
+local function chainFixture(ns)
+	ns.Recipes[770010] = { prof = 171, skill = 275, out = 12360, outQ = 2, reagents = { [12359] = 1, [12363] = 1 } }
+	ns.Recipes[770011] = { prof = 186, skill = 250, out = 12359, outQ = 1, n = 4, reagents = { [10620] = 3 } }
+	ns.Recipes[770012] = { prof = 333, skill = 300, out = 20725, outQ = 4, conv = true, reagents = { [2589] = 1 } }
+	ns.ProfessionNames[171], ns.ProfessionNames[186], ns.ProfessionNames[333] = "Alchemy", "Mining", "Enchanting"
+end
+
+local function reagentRows(rows)
+	local out, section = {}, nil
+	for _, row in ipairs(rows) do
+		if row.type == "head" then section = row.text
+		elseif row.type == "reagent" then
+			out[#out + 1] = ("%s:%d:%d:%d"):format(section == "Raw materials" and "raw" or "tree", row.depth, row.itemID, row.need)
+		end
+	end
+	return table.concat(out, " ")
+end
+
+test("the reagent tree follows what makes each reagent, amounts for one craft", function()
+	for id, name in pairs({ [12359] = "Thorium Bar", [12363] = "Arcane Crystal", [10620] = "Thorium Ore" }) do
+		stubs.itemNames[id] = name
+	end
+	for id, name in pairs(NAMES) do stubs.itemNames[id] = name end
+	local ns = T.boot(saved(), function(ns) T.useFixture(ns); chainFixture(ns) end)
+	local rows = ns.CraftingUI:GetDetail(880001).rows
+	-- 10 bars: 10 transmutes; 10 Thorium Bars at 4 a smelt: 3 smelts, 9 ore.
+	-- Red Dye is sold by vendors and Nexus Crystal only converted: not followed.
+	eq(reagentRows(rows), "tree:0:2604:2 tree:0:12360:10 tree:1:12359:10 tree:2:10620:9 tree:1:12363:10 tree:0:20725:1"
+		.. " raw:0:12363:10 raw:0:20725:1 raw:0:2604:2 raw:0:10620:9", "tree, then raw materials by name")
+	local bar = rows[3]
+	eq(bar.madeBy, 770010, "made by the transmute")
+	eq(bar.prof, "Alchemy", "profession")
+	eq(bar.known, "none", "nobody knows it")
+	eq(rows[2].madeBy, nil, "vendor dye is a leaf")
+end)
+
+test("the tree prefers a recipe you know and folds a branch", function()
+	local db = saved()
+	db.chars["Tester-StubRealm"].profs[186] = { rank = 250, known = { [770013] = true } }
+	local ns = T.boot(db, function(ns)
+		T.useFixture(ns); chainFixture(ns)
+		ns.Recipes[770013] = { prof = 186, skill = 1, out = 12359, outQ = 1, reagents = { [2589] = 5 } }
+	end)
+	local function find(rows, itemID)
+		for _, row in ipairs(rows) do
+			if row.itemID == itemID then return row end
+		end
+	end
+	local thorium = find(ns.CraftingUI:GetDetail(880001).rows, 12359)
+	eq(thorium.madeBy, 770013, "the one you know")
+	eq(thorium.known, "me", "yours")
+	ns.CraftingUI:SetFolded(find(ns.CraftingUI:GetDetail(880001).rows, 12360).key, true)
+	local rows = ns.CraftingUI:GetDetail(880001).rows
+	eq(find(rows, 12360).folded, true, "folded")
+	eq(rows[4].itemID, 20725, "its branch is hidden")
+	eq(find(rows, 2589).need, 50, "raw materials still count it")
+end)
+
+test("a recipe that needs its own output ends the chain", function()
+	local ns = T.boot(saved(), function(ns)
+		T.useFixture(ns)
+		ns.Recipes[770020] = { prof = 186, skill = 1, out = 12360, outQ = 1, reagents = { [12359] = 1 } }
+		ns.Recipes[770021] = { prof = 186, skill = 1, out = 12359, outQ = 1, reagents = { [12360] = 1 } }
+	end)
+	local rows = ns.CraftingUI:GetDetail(880001).rows
+	local depth = 0
+	for _, row in ipairs(rows) do depth = math.max(depth, row.depth or 0) end
+	eq(depth, 2, "bar, bar, then stop")
+end)
+
+test("a recipe whose reagents nothing makes has no raw materials section", function()
+	local ns = boot()
+	for _, row in ipairs(ns.CraftingUI:GetDetail(990004).rows) do
+		assert(row.text ~= "Raw materials", "no raw section")
+	end
+end)
+
+test("Stronghold Gauntlets: Thorium Ore from two branches adds up", function()
+	local ns = T.boot(nil)
+	local rows = ns.CraftingUI:GetDetail(16741).rows
+	local raw, section = {}, nil
+	for _, row in ipairs(rows) do
+		if row.type == "head" then section = row.text
+		elseif section == "Raw materials" then raw[row.itemID] = row.need end
+	end
+	eq(raw[10620], 35, "15 for Arcanite, 20 for Enchanted Thorium")
+	eq(raw[11176], 60, "Dream Dust")
+end)
+
+test("every real recipe builds its tree without errors", function()
+	local ns = T.boot(nil)
+	for recipeID in pairs(ns.Recipes) do
+		assert(ns.CraftingUI:GetDetail(recipeID), recipeID)
+	end
+	eq(#stubs.errors, 0, "no errors")
+end)
+
+test("the fold button folds the branch in the detail pane", function()
+	local ns = T.boot(saved(), function(ns) T.useFixture(ns); chainFixture(ns) end)
+	openTab(ns)
+	ns.CraftingUI:Select(880001)
+	local list = detailList()
+	local barRow
+	for _, row in ipairs(list.rows) do
+		if row.shown and row.data.itemID == 12360 and row.data.madeBy then barRow = row end
+	end
+	eq(barRow.Fold.shown, true, "fold button")
+	contains(barRow.Fold.Texture.texture, "Minus", "open")
+	contains(barRow.Text.text, "Alchemy", "profession tag")
+	local before = #list.provider.list
+	click(barRow.Fold)
+	eq(#list.provider.list, before - 3, "three rows hidden")
+	ns.CraftingUI:SetFolded(barRow.data.key, false)
+	eq(#stubs.errors, 0, "no errors")
+end)
+
 -- Window --------------------------------------------------------------------
 
 test("the Crafting tab swaps panes and is remembered", function()

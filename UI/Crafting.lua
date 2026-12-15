@@ -11,6 +11,9 @@ local DETAIL_ROW_HEIGHT = 24
 local DETAIL_ICON = 18
 local COUNT_COL = 120
 local PAD = 12
+local INDENT = 14   -- per level of the reagent tree
+local FOLD_SIZE = 14
+local FOLD_TEXTURE = { [true] = "Interface\\Buttons\\UI-PlusButton-Up", [false] = "Interface\\Buttons\\UI-MinusButton-Up" }
 
 local COLOR_TEXT = "ffe8e2d0"
 local COLOR_HINT = "ffa39a85"
@@ -38,11 +41,6 @@ function CraftingUI:GetFilters()
 		if ui.craftFilters[k] == nil then ui.craftFilters[k] = v end
 	end
 	return ui.craftFilters
-end
-
--- One craft of the recipe, in the tracker's terms.
-local function Status(recipeID)
-	return ns.Tracker:GetStatus({ kind = "recipe", id = recipeID, need = 1 })
 end
 
 local function KnownState(recipeID)
@@ -130,8 +128,108 @@ local function AddValueRows(rows, recipeID)
 	end
 end
 
--- Everything the detail pane shows for one recipe. rows: headings, one row per
--- reagent, its value, then who knows the recipe or where to get it.
+-- Reagent tree ---------------------------------------------------------------
+
+local folded = {} -- tree node key -> true, for this session
+
+local function SortedKeys(map)
+	local keys = {}
+	for key in pairs(map) do keys[#keys + 1] = key end
+	table.sort(keys)
+	return keys
+end
+
+-- The recipe the tree follows to make an item: one you know, else one an alt
+-- knows, else the highest skill. Nil for vendor goods and conversions (Fire to
+-- Earth, Light to Medium Leather), whose output also comes from elsewhere, as
+-- in the shopping list; path keeps a recipe from containing itself.
+local function ChainRecipe(itemID, path)
+	local reagent = ns.Reagents[itemID]
+	if reagent and reagent.vendor then return nil end
+	local first, alt
+	for _, recipeID in ipairs((ns.Tooltip:GetRecipesFor(itemID))) do
+		if not ns.Recipes[recipeID].conv and not path[recipeID] then
+			local known = KnownState(recipeID)
+			if known == "me" then return recipeID end
+			if known == "alt" then alt = alt or recipeID end
+			first = first or recipeID
+		end
+	end
+	return alt or first
+end
+
+-- Appends the reagents of `crafts` crafts of recipeID at depth, each followed
+-- by what makes it. Leaves add up in raw. key names a node by its path from
+-- the top, so its fold state outlives a refresh.
+local function AddChain(nodes, raw, recipeID, crafts, depth, path, key)
+	local recipe = ns.Recipes[recipeID]
+	path[recipeID] = true
+	for _, itemID in ipairs(SortedKeys(recipe.reagents)) do
+		local need = recipe.reagents[itemID] * crafts
+		local nodeKey = key .. "/" .. itemID
+		local madeBy = ChainRecipe(itemID, path)
+		nodes[#nodes + 1] = { itemID = itemID, need = need, depth = depth, madeBy = madeBy, key = nodeKey }
+		if madeBy then
+			local made = ns.Recipes[madeBy].n or 1
+			AddChain(nodes, raw, madeBy, math.ceil(need / made), depth + 1, path, nodeKey)
+		else
+			raw[itemID] = (raw[itemID] or 0) + need
+		end
+	end
+	path[recipeID] = nil
+end
+
+local function ReagentRow(itemID, need, depth)
+	return {
+		type = "reagent", itemID = itemID, need = need, depth = depth,
+		have = ns.Inventory:GetTotal(itemID),
+		name = ns.Browser:GetItemName(itemID) or ("Item #" .. itemID),
+	}
+end
+
+-- One craft of the recipe as a tree: each reagent, then indented below it the
+-- reagents that make it, with amounts multiplied for one craft at the top.
+-- Then, when anything was followed down, the leaves added up as raw materials.
+-- Stock doesn't shorten the tree, so it reads the same whatever you own.
+local function AddReagentRows(rows, recipeID)
+	local nodes, raw = {}, {}
+	AddChain(nodes, raw, recipeID, 1, 0, {}, tostring(recipeID))
+	if #nodes == 0 then return end
+	rows[#rows + 1] = { type = "head", text = "Reagents" }
+	local chained = false
+	local hideBelow -- depth of a folded node whose branch is being skipped
+	for _, node in ipairs(nodes) do
+		if hideBelow and node.depth <= hideBelow then hideBelow = nil end
+		if not hideBelow then
+			local row = ReagentRow(node.itemID, node.need, node.depth)
+			if node.madeBy then
+				chained = true
+				row.madeBy, row.key, row.folded = node.madeBy, node.key, folded[node.key] == true
+				row.prof = ns.Tooltip:GetProfessionName(ns.Recipes[node.madeBy].prof)
+				row.known = KnownState(node.madeBy)
+				if row.folded then hideBelow = node.depth end
+			end
+			rows[#rows + 1] = row
+		end
+	end
+	if not chained then return end
+
+	rows[#rows + 1] = { type = "head", text = "Raw materials" }
+	local leaves = {}
+	for itemID, need in pairs(raw) do leaves[#leaves + 1] = ReagentRow(itemID, need, 0) end
+	table.sort(leaves, function(a, b)
+		if a.name ~= b.name then return a.name < b.name end
+		return a.itemID < b.itemID
+	end)
+	for _, row in ipairs(leaves) do rows[#rows + 1] = row end
+end
+
+function CraftingUI:SetFolded(key, fold)
+	folded[key] = fold or nil
+end
+
+-- Everything the detail pane shows for one recipe. rows: headings, the reagent
+-- tree and raw materials, the value, then who knows the recipe or where to get it.
 function CraftingUI:GetDetail(recipeID)
 	local recipe = ns.Recipes[recipeID]
 	if not recipe then return nil end
@@ -140,17 +238,8 @@ function CraftingUI:GetDetail(recipeID)
 	local recipeItem = ns.Browser:GetRecipeItem(recipeID)
 	if recipeItem then ns.Browser:GetItemName(recipeItem) end -- cached for links
 
-	local status = Status(recipeID)
 	local rows = {}
-	if #status.reagents > 0 then
-		rows[1] = { type = "head", text = "Reagents" }
-	end
-	for _, reagent in ipairs(status.reagents) do
-		rows[#rows + 1] = {
-			type = "reagent", itemID = reagent.itemID, have = reagent.have, need = reagent.need,
-			name = ns.Browser:GetItemName(reagent.itemID) or ("Item #" .. reagent.itemID),
-		}
-	end
+	AddReagentRows(rows, recipeID)
 	AddValueRows(rows, recipeID)
 	rows[#rows + 1] = { type = "head", text = "Recipe" }
 	local unconfirmed = ns.Tracker:AddRecipeInfo(rows, recipeID)
@@ -262,9 +351,18 @@ local function InitDetailRow(row, data)
 		row:SetScript("OnEnter", OnDetailRowEnter)
 		row:SetScript("OnLeave", function() GameTooltip:Hide() end)
 		row:SetScript("OnClick", OnDetailRowClick)
+		row.Fold = CreateFrame("Button", nil, row)
+		row.Fold:SetSize(FOLD_SIZE, FOLD_SIZE)
+		row.Fold:SetHighlightTexture("Interface\\Buttons\\UI-PlusButton-Hilight", "ADD")
+		row.Fold.Texture = row.Fold:CreateTexture(nil, "ARTWORK")
+		row.Fold.Texture:SetAllPoints()
+		row.Fold:SetScript("OnClick", function(self)
+			local node = self:GetParent().data
+			CraftingUI:SetFolded(node.key, not node.folded)
+			CraftingUI:RefreshDetail()
+		end)
 		row.Icon = row:CreateTexture(nil, "ARTWORK")
 		row.Icon:SetSize(DETAIL_ICON, DETAIL_ICON)
-		row.Icon:SetPoint("LEFT", 2, 0)
 		row.Count = ns.Browser.CreateLabel(row, "GameFontHighlight")
 		row.Count:SetPoint("RIGHT", -4, 0)
 		row.Count:SetWidth(COUNT_COL)
@@ -276,6 +374,7 @@ local function InitDetailRow(row, data)
 	row.data = data
 	local isReagent, isValue = data.type == "reagent", data.type == "value"
 	row.Icon:SetShown(isReagent)
+	row.Fold:SetShown(data.madeBy ~= nil)
 	row.Count:SetShown(isReagent or isValue)
 	row.Text:ClearAllPoints()
 	if isValue then
@@ -286,10 +385,21 @@ local function InitDetailRow(row, data)
 		return
 	end
 	if isReagent then
+		-- The fold button's place is kept on every row, so siblings line up.
+		local indent = 2 + (data.depth or 0) * INDENT
+		row.Fold:ClearAllPoints()
+		row.Fold:SetPoint("LEFT", indent, 0)
+		row.Icon:ClearAllPoints()
+		row.Icon:SetPoint("LEFT", indent + FOLD_SIZE + 2, 0)
 		row.Text:SetPoint("LEFT", row.Icon, "RIGHT", 6, 0)
 		row.Text:SetPoint("RIGHT", row.Count, "LEFT", -4, 0)
 		row.Icon:SetTexture(C_Item.GetItemIconByID(data.itemID))
-		row.Text:SetText(Color(data.name, COLOR_TEXT))
+		local text = Color(data.name, COLOR_TEXT)
+		if data.madeBy then
+			row.Fold.Texture:SetTexture(FOLD_TEXTURE[data.folded])
+			text = text .. Color(" · " .. data.prof, KNOWN_COLOR[data.known])
+		end
+		row.Text:SetText(text)
 		row.Count:SetText(Color(("%d / %d"):format(data.have, data.need), data.have >= data.need and COLOR_MET or COLOR_TEXT))
 		return
 	end
@@ -468,6 +578,11 @@ function CraftingUI:Select(recipeID)
 		button.Selected:SetShown(button.recipeID == selected)
 	end)
 	UpdateDetail()
+end
+
+-- Redraws the detail pane in place, keeping its scroll (a fold toggled).
+function CraftingUI:RefreshDetail()
+	if detail then UpdateDetail() end
 end
 
 function CraftingUI:OnInit()
