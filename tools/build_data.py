@@ -598,6 +598,29 @@ QUESTIE_LAYERS = {
     "foreverQuestDB.lua": ["classicQuestFixes.lua", "foreverQuestTraces.lua", "foreverQuestFixes.lua"],
 }
 QUESTIE_ZONES = "zones.lua"
+# Zones QuestieDB's corrections use but its enum lacks (IDs from AreaTable).
+QUESTIE_MISSING_ZONES = {"BOOTY_BAY": 35}
+# Imp, Felhunter, Voidwalker, Succubus: QuestieDB's traces record the random
+# name of some player's warlock pet, so their names are never corrected.
+WARLOCK_PETS = (416, 417, 1860, 1863)
+
+# QuestieDB's Forever raceIDs / classIDs enums (src/corrections/enum/expansions.lua,
+# byExpansion.Forever): requiredRaces / requiredClasses mask values. Skyborne
+# races sit on bits 32 and 33.
+SKYBORNE_ALLIANCE, SKYBORNE_HORDE = 1 << 32, 1 << 33
+QUESTIE_ENUMS = {
+    "raceIDs": {
+        "NONE": 0, "HUMAN": 1, "ORC": 2, "DWARF": 4, "NIGHT_ELF": 8, "UNDEAD": 16, "TAUREN": 32,
+        "GNOME": 64, "TROLL": 128, "GOBLIN": 256,
+        "SKYBORNE_ALLIANCE": SKYBORNE_ALLIANCE, "SKYBORNE_HORDE": SKYBORNE_HORDE,
+        "ALL_ALLIANCE": 1 + 4 + 8 + 64 + SKYBORNE_ALLIANCE, "ALL_HORDE": 2 + 16 + 32 + 128 + SKYBORNE_HORDE,
+    },
+    "classIDs": {
+        "NONE": 0, "WARRIOR": 1, "PALADIN": 2, "HUNTER": 4, "ROGUE": 8, "PRIEST": 16, "DEATH_KNIGHT": 32,
+        "SHAMAN": 64, "MAGE": 128, "WARLOCK": 256, "MONK": 512, "DRUID": 1024, "ALL_CLASSES": 1503,
+    },
+}
+ENUM_SUM = re.compile(r"(raceIDs|classIDs)\.\w+(\s*[-+]\s*(raceIDs|classIDs)\.\w+)*")
 
 
 class LuaExpr(str):
@@ -698,6 +721,8 @@ class CorrectionReader:
             if raw[8:] not in self.zones:
                 raise ValueError(f"unknown QuestieDB zone {raw}; refresh {QUESTIE_ZONES}")
             return self.zones[raw[8:]]
+        if ENUM_SUM.fullmatch(raw):
+            return self.enum_sum(raw)
         key = re.fullmatch(r"\w+Keys\.(\w+)", raw)
         if key:
             return key.group(1)
@@ -705,12 +730,28 @@ class CorrectionReader:
             return parse_lua_value(raw, 0)[0]
         return LuaExpr(raw)
 
+    @staticmethod
+    def enum_sum(raw: str) -> int:
+        """raceIDs.A + raceIDs.B - raceIDs.C as a mask value."""
+        total, sign = 0, 1
+        for token in re.findall(r"[-+]|\w+\.\w+", raw):
+            if token in "+-":
+                sign = 1 if token == "+" else -1
+                continue
+            enum, name = token.split(".")
+            if name not in QUESTIE_ENUMS[enum]:
+                raise ValueError(f"unknown QuestieDB enum {token}; update QUESTIE_ENUMS")
+            total += sign * QUESTIE_ENUMS[enum][name]
+        return total
+
 
 def load_questie_zones(path: Path) -> dict[str, int]:
     """QuestieDB's zone enum: NAME -> zone ID (first definition wins)."""
     zones: dict[str, int] = {}
     for name, number in re.findall(r"(\w+)\s*=\s*(\d+)", strip_lua_comments(path.read_text(encoding="utf-8"))):
         zones.setdefault(name, int(number))
+    for name, number in QUESTIE_MISSING_ZONES.items():
+        zones.setdefault(name, number)
     return zones
 
 
@@ -723,7 +764,8 @@ def load_corrections(path: Path, zones: dict[str, int]) -> dict[int, dict]:
     reader = CorrectionReader(text, zones)
     reader.pos = text.index("return", match.end()) + len("return")
     data = reader.value()
-    return {k: v for k, v in data.items() if isinstance(k, int)} if isinstance(data, dict) else {}
+    # An entry whose fields are all commented out reads as an empty list: skip it.
+    return {k: v for k, v in data.items() if isinstance(k, int) and isinstance(v, dict)} if isinstance(data, dict) else {}
 
 
 def load_questie_keys(path: Path) -> dict[str, int]:
@@ -776,7 +818,11 @@ def load_questie_db(questie: Path, name: str) -> dict[int, list]:
     keys = load_questie_keys(path)
     zones = load_questie_zones(questie / "corrections" / QUESTIE_ZONES)
     for layer in QUESTIE_LAYERS[name]:
-        apply_corrections(records, keys, load_corrections(questie / "corrections" / layer, zones))
+        corrections = load_corrections(questie / "corrections" / layer, zones)
+        if name == "foreverNpcDB.lua":
+            for pet in WARLOCK_PETS:
+                corrections.get(pet, {}).pop("name", None)
+        apply_corrections(records, keys, corrections)
     return records
 
 
@@ -906,8 +952,8 @@ QQUEST_SOURCE_ITEM, QQUEST_ZONE, QQUEST_SOURCE_ITEMS, QQUEST_SPECIAL, QQUEST_REP
 QUEST_REPEATABLE = 1        # specialFlags bit
 QOBJECTIVE_ITEMS = 2        # index of the item objectives in a quest's objectives
 BONDING_QUEST = 4           # ItemSparse.Bonding "Quest Item": drops only while on the quest
-RACES_ALLIANCE = 1 | 4 | 8 | 64    # Human, Dwarf, Night Elf, Gnome
-RACES_HORDE = 2 | 16 | 32 | 128    # Orc, Undead, Tauren, Troll
+RACES_ALLIANCE = 1 | 4 | 8 | 64 | SKYBORNE_ALLIANCE    # Human, Dwarf, Night Elf, Gnome, Skyborne
+RACES_HORDE = 2 | 16 | 32 | 128 | SKYBORNE_HORDE       # Orc, Undead, Tauren, Troll, Skyborne
 DEAD_NAME = re.compile(r"\b(test|dnd|dnt|deprecated|unused|old|debug)\b|^\s*[<\[(]|\[ph\]", re.IGNORECASE)
 CRAFTSMANS_WRIT = re.compile(r"^Craftsman's Writ\b")
 # Item IDs between Classic's (below 25000) and Forever's own (240000 and up):
@@ -972,7 +1018,7 @@ def quest_classes(record: list) -> list[str]:
 def quest_activity(record: list, reputation: str, sorts: dict[int, str], zones: dict[int, str],
                    npcs: dict[int, list]) -> str:
     """What the quest is part of: a quest sort (Darkmoon Faire), a zone or
-    dungeon (Dire Maul), Craftsman's Writ, or where its finisher stands."""
+    dungeon (Dire Maul), Craftsman's Writ, or where its finisher (else giver) stands."""
     name = str(field(record, QQUEST_NAME) or "")
     if CRAFTSMANS_WRIT.match(name):
         return "Craftsman's Writ"
@@ -987,12 +1033,13 @@ def quest_activity(record: list, reputation: str, sorts: dict[int, str], zones: 
             return sort
     if isinstance(zone, int) and zone > 0 and zones.get(zone):
         return zones[zone]
-    finished = field(record, QQUEST_FINISHED)
-    enders = finished[0] if isinstance(finished, list) and finished and isinstance(finished[0], list) else []
-    for npc in enders:
-        where = npc_zone(npcs[npc], zones) if npc in npcs else ""
-        if where:
-            return where
+    # Where its finisher stands, else where its giver stands.
+    for npc_field in (QQUEST_FINISHED, QQUEST_STARTED):
+        ends = field(record, npc_field)
+        for npc in ends[0] if isinstance(ends, list) and ends and isinstance(ends[0], list) else []:
+            where = npc_zone(npcs[npc], zones) if npc in npcs else ""
+            if where:
+                return where
     return "Quests"
 
 
