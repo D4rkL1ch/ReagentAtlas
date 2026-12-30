@@ -1,10 +1,11 @@
 # Reagent Atlas
 
-## 1.3.0
+## 1.4.0
 
-- **New: other uses.** Tooltips now show what else an item is good for besides professions: quest turn-ins such as the Darkmoon Faire, Dire Maul librams, the Ahn'Qiraj war effort, Craftsman's Writs and class quests, and items that combine it into something else, such as Darkmoon card decks and Waylaid Supplies. For example, Evil Bat Eye reads "Used for Darkmoon Faire" and Blood of Heroes "Also for: Dire Maul, Western Plaguelands".
-- Hold Shift to see each activity with its quests, marked repeatable, with the reputation they give, and when they're for the other faction or certain classes.
-- Items with other uses now show how many you own across your characters, like reagents do.
-- The browser's detail pane has a new "Also for" line.
-- **Safe to sell** no longer lists items that a repeatable quest your class can do still takes.
-- **Recipe updates:** SAF-T Tabs and SAF-T Copper Bomb now take Linen Cloth instead of a Linen Cloak; Skywall Souffle and Pincer Bites now use Mild Spices instead of Simple Flour, matching the latest game update.
+- **New: reagent tree in the Crafting tab.** Selecting a recipe now shows its reagents and, indented below each one, what it takes to make them, all the way down. Click the plus or minus to fold a branch. Reagents you can craft name the profession that makes them, colored by whether you or an alt knows the recipe.
+- **New: raw materials.** Below the tree, everything is added up into one list of base materials for a single craft, with how many you own.
+- **Cheaper recipes:** more than 200 recipes have new reagent amounts to match the latest game update, and nearly all of them need less than before. For example, Flask of the Titans now takes 20 Gromsblood and 6 Stonescale Oil instead of 30 and 10.
+- **New recipes:** Blessed Moonwell Water, Dark Iron Brazier, Wisplight Lantern, Moongazer's Lens, Drums of Glory and Shroud of Stars, all at skill 300. Where to find them isn't known yet.
+- **The Barrow Deeps:** 28 recipes now show that they drop there, including Hyper Deluxe Sniper Rifle Mk XVII, Greenhammer and Felblood Soul Bag.
+- **More quest uses:** over 30 more quests that take items, such as the weekly In Demand quests in Booty Bay, the Sealed Crate quests in The Barrens and more Craftsman's Writs.
+- **Better quest details:** about 145 more quests now show that they're Alliance or Horde only, and many show a corrected zone or reputation.
